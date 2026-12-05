@@ -11,7 +11,7 @@ OMT is the open, MIT-licensed video-over-IP protocol from the vMix team. vMix, O
 else that speaks it can feed Resolume through SW OMT In, and receive from it through SW OMT Out,
 with alpha both ways.
 
-> **Status:** released at v0.1.0, and early. Both plugins have run in **Resolume Arena 7.29 on
+> **Status:** v0.1.1, and early. Both plugins have run in **Resolume Arena 7.29 on
 > macOS**, checked end to end over real OMT by a receiver that reads a test card's frame counter,
 > so a dropped, repeated or out-of-order frame shows up as well as the colour and the picture's
 > orientation. They haven't been tried in Avenue yet. **Windows isn't built yet**, and there's no
@@ -77,6 +77,43 @@ its address into Address: `omt://192.168.1.20:6400`, for example.
 | `No signal for 3 s` | Frames have stopped. No Signal decides what the clip shows meanwhile. |
 | `OMT runtime not found - see the log` | The runtime inside the bundle didn't load. See [If it doesn't work](#if-it-doesnt-work). |
 
+### Alpha
+
+With Keep Alpha on, SW OMT In outputs **straight** alpha, because that is how Resolume reads a
+source. A sender that sends straight alpha passes through as it came; a sender that marks its
+frames as premultiplied has its colour divided back out. Before v0.1.1 the soft edges of an alpha
+source came out up to 127 levels too dark. Opaque sources look the same as before.
+
+### Presets in Resolume's preset menu
+
+SW OMT In has four presets in Resolume's own preset menu, for the usual jobs. Each sets Fit, No
+Signal and Keep Alpha, and leaves **Source and the Address text alone**, so applying one never
+changes what the clip receives.
+
+| Preset | Fit | No Signal | Keep Alpha | For |
+|---|---|---|---|---|
+| **Fill Frame** | Fill | Black | off | A full-frame feed that fills the clip; black if it drops. |
+| **Keyed Overlay** | Fit | Transparent | on | Graphics with alpha over the layers below; gone if it drops. |
+| **Pixel Exact** | Native 1:1 | Hold last frame | on | Pixel-mapped content that must not be scaled. |
+| **Stretch Black on Loss** | Stretch | Black | off | A feed that must cover the clip whatever its shape. |
+
+You don't install them. The first time SW OMT In is loaded in Resolume, the plugin writes them
+into Resolume's preset folder:
+
+```
+Arena    ~/Documents/Resolume Arena/Presets/Sources/SW OMT In/
+Avenue   ~/Documents/Resolume Avenue/Presets/Sources/SW OMT In/
+```
+
+Resolume reads that folder when it starts, so the presets appear after the next restart. The
+plugin never overwrites or deletes a file it didn't write: a preset you edit keeps your edit,
+and one you delete stays deleted. It remembers what it wrote in a small file under
+`~/Library/Application Support/Stoatworks/arena-presets/`. In any host other than Resolume it
+writes nothing. To stop it, start Resolume with `STOATWORKS_ARENA_PRESETS=off` set.
+
+SW OMT Out has no presets. Its controls are routing (Name, Send) or properties of the job and the
+content (Quality, Frame Rate, Send Alpha), so there is no look to recall.
+
 ---
 
 ## SW OMT Out: sending
@@ -109,6 +146,14 @@ carry 60 frames a second rather than relabel 100.
   snapped to the nearest broadcast rate.
 - **A fixed rate** paces sending to that rate: frames go out on an even timeline at exactly that
   rate, whatever Resolume renders at. Pick the rate the receiving end wants.
+
+### One frame per instant
+
+Resolume draws each instant more than once (for preview, output and thumbnails). SW OMT Out
+sends one frame per instant, not one per draw. Before v0.1.1 a 60 Hz composition drawn three
+times went out at 140 frames a second with 238 frames sent twice, and Auto labelled it 165 fps;
+now it goes out at 60 with none sent twice, and Auto reports the rate Resolume really renders
+at. SW OMT In likewise shows the same frame in preview and output for the same instant.
 
 ### What it costs
 
@@ -168,6 +213,10 @@ start Arena from Terminal with `RESOLUME_OMT_VERBOSE=1` set:
 ```
 RESOLUME_OMT_VERBOSE=1 "/Applications/Resolume Arena/Arena.app/Contents/MacOS/Arena"
 ```
+
+Use it for chasing a fault, not in a show: with it set, libomt calls back into the plugin for
+every log line, and if Arena unloads the plugin those calls have nowhere to go. It is off unless
+you set it.
 
 ---
 

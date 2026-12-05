@@ -62,6 +62,35 @@ restart Resolume. The macOS builds are Developer ID-signed and notarised.
 | Keep Alpha | Use the source's alpha, if it sends one. Off makes it opaque. |
 | Status | What it's receiving, read-only. |
 
+OMT In outputs straight alpha, because that is how Resolume reads a source. A sender's straight
+alpha passes through as it came; a sender that flags its frames PreMultiplied has its colour
+divided back out. Before v0.1.1 soft edges from an alpha source came out up to 127 levels too
+dark; opaque sources are unchanged.
+
+#### Presets in Resolume's preset menu
+
+SW OMT In comes with four presets for Resolume's own preset menu. They set Fit, No Signal and
+Keep Alpha and leave Source and the Address text alone, so applying one never changes what the
+clip receives.
+
+| Preset | Fit | No Signal | Keep Alpha |
+|---|---|---|---|
+| Fill Frame | Fill | Black | off |
+| Keyed Overlay | Fit | Transparent | on |
+| Pixel Exact | Native 1:1 | Hold last frame | on |
+| Stretch Black on Loss | Stretch | Black | off |
+
+The plugin writes them into Resolume's preset folder (`~/Documents/Resolume Arena/Presets/Sources/SW OMT In/`,
+or Avenue's) the first time it is loaded in Resolume, and Resolume reads that folder at startup,
+so they show from the next restart. It never overwrites or deletes a file it didn't write: a
+preset you edit keeps your edit and one you delete stays deleted. It keeps a small ledger of what
+it wrote in `~/Library/Application Support/Stoatworks/arena-presets/`. Outside Resolume (any
+other FFGL host, `omttest`) it writes nothing. `STOATWORKS_ARENA_PRESETS=off` in Resolume's
+environment turns it off.
+
+SW OMT Out has no presets: its controls are routing (Name, Send) or properties of the job or the
+content (Quality, Frame Rate, Send Alpha), so there is no look to recall.
+
 ### SW OMT Out
 
 | Parameter | What it does |
@@ -76,6 +105,14 @@ restart Resolume. The macOS builds are Developer ID-signed and notarised.
 OMT Out reads the frame back asynchronously, so it costs Resolume's render thread a copy
 (0.75 ms at 1080p, 1.4 ms at 4K on an M-series Mac) and adds one frame of latency. The VMX
 encode (3–4 ms at 1080p) runs on its own thread.
+
+Resolume draws each instant more than once (preview, output, thumbnails) at the same host time.
+Since v0.1.1 both plugins treat a draw at the same instant as a repeat: OMT Out sends one frame
+per instant and OMT In takes one frame per instant, so preview and output agree. Before, a 60 Hz
+composition drawn three times went out at 140 frames a second with 238 frames sent twice, and
+Auto labelled it 165 fps; now it goes out at 60.0 with none sent twice. Both plugins also put
+back the OpenGL state they change (program, textures, buffers, framebuffers, viewport, blend
+and the rest), so a host that leaves blending on no longer tints either plugin.
 
 ## The OMT runtime
 
@@ -107,6 +144,8 @@ checks them against each other and a test card over real OMT:
 ```bash
 ./build/omttest            # all checks
 ./build/omttest --list     # their names
+./build/omttest --only repeat   # one group: repeat, glstate, stall, and the rest from --list
+./build/omttest --repeat 3 --ms # draw every frame 3 times, SetTime in milliseconds, as Resolume does
 ./build/omttest --serve "Test Card" 600        # a live 1080p60 test card
 ./build/omttest --probe "MAC (Arena Test)" 10  # receive one and check it
 ```
@@ -121,8 +160,12 @@ recipe, including how the bundled runtime gets signed.
 
 ## Status
 
-Released at v0.1.0, macOS only. Both plugins have run in Resolume Arena 7.29 on macOS, and
-`omttest`'s 43 checks pass. Not tried in Avenue yet. Windows isn't built yet, and there's no
+v0.1.1, macOS only. Both plugins have run in Resolume Arena 7.29 on macOS, and `omttest`'s 57
+checks pass (43 in v0.1.0; the new repeat, GL-state and premultiplied-sender colour checks fail
+on the v0.1.0 code). Arena 7.29 loaded the v0.1.1 bundles and listed and recalled In's four
+presets exactly over its REST API, but no OMT sender was on the network during that check, so it
+says nothing about the picture: the straight-alpha, repeat and GL-state fixes are proven in
+`omttest`, not yet in Arena. Not tried in Avenue yet. Windows isn't built yet, and there's no
 tally or audio.
 
 <!-- attributions:start -->
