@@ -1,0 +1,52 @@
+{
+  "SW OMT In": {
+    "uid": "OM01",
+    "kind": "source",
+    "harvested_from": "Arena 7.29.0",
+    "params": [
+      {
+        "name": "Source",
+        "type": "kept"
+      },
+      {
+        "name": "Fit",
+        "type": "choice",
+        "options": [
+          "Fit",
+          "Fill",
+          "Stretch",
+          "Native 1:1"
+        ],
+        "default": "Fit",
+        "values": [
+          0.0,
+          1.0,
+          2.0,
+          3.0
+        ],
+        "default_value": 0.0
+      },
+      {
+        "name": "No Signal",
+        "type": "choice",
+        "options": [
+          "Hold last frame",
+          "Transparent",
+          "Black"
+        ],
+        "default": "Hold last frame",
+        "values": [
+          0.0,
+          1.0,
+          2.0
+        ],
+        "default_value": 0.0
+      },
+      {
+        "name": "Keep Alpha",
+        "type": "bool",
+        "default": true
+      }
+    ]
+  }
+}

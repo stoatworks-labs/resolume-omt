@@ -6,6 +6,7 @@
 
 #include <FFGLSDK.h>
 
+#include "RepeatGuard.h"
 #include "StoatworksAboutParams.h"
 
 #include "Sender.h"
@@ -29,6 +30,7 @@ public:
 	FFResult InitGL( const FFGLViewportStruct* vp ) override;
 	FFResult ProcessOpenGL( ProcessOpenGLStruct* pGL ) override;
 	FFResult DeInitGL() override;
+	FFResult SetTime( double time ) override;
 
 	FFResult SetFloatParameter( unsigned int index, float value ) override;
 	float GetFloatParameter( unsigned int index ) override;
@@ -81,6 +83,7 @@ private:
 	void releaseSlots();
 
 	somt::Sender sender;
+	somt::RepeatGuard repeatGuard;
 
 	ffglex::FFGLShader passShader;
 	ffglex::FFGLShader captureShader;

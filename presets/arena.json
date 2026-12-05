@@ -1,0 +1,43 @@
+{
+  "SW OMT In": {
+    "kind": "source",
+    "uid": "OM01",
+    "keep": [
+      "Source"
+    ],
+    "presets": [
+      {
+        "name": "Fill Frame",
+        "params": {
+          "Fit": "Fill",
+          "No Signal": "Black",
+          "Keep Alpha": false
+        }
+      },
+      {
+        "name": "Keyed Overlay",
+        "params": {
+          "Fit": "Fit",
+          "No Signal": "Transparent",
+          "Keep Alpha": true
+        }
+      },
+      {
+        "name": "Pixel Exact",
+        "params": {
+          "Fit": "Native 1:1",
+          "No Signal": "Hold last frame",
+          "Keep Alpha": true
+        }
+      },
+      {
+        "name": "Stretch Black on Loss",
+        "params": {
+          "Fit": "Stretch",
+          "No Signal": "Black",
+          "Keep Alpha": false
+        }
+      }
+    ]
+  }
+}

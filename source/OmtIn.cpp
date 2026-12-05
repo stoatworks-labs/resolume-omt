@@ -1,5 +1,7 @@
 #include "OmtIn.h"
 
+#include "ArenaPresets.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -30,13 +32,15 @@ void main()
 )";
 
 // Frame rows arrive top first and GL textures are bottom first, hence the
-// flip. The host composites premultiplied colour, so straight alpha from the
-// sender is premultiplied here; outside the frame (Fit's bars) is clear.
+// flip. Resolume reads an FFGL source's output as STRAIGHT alpha (measured
+// across the fleet in Arena 7.29), so straight alpha from the sender goes out
+// as it came and a sender's premultiplied colour is divided back out; outside
+// the frame (Fit's bars) is clear.
 const char* const kFragment = R"(#version 410 core
 uniform sampler2D Frame;
 uniform vec2 Scale;
 uniform int Opaque;
-uniform int Straight;
+uniform int Premultiplied;
 in vec2 uv;
 out vec4 fragColor;
 void main()
@@ -50,8 +54,8 @@ void main()
 	vec4 c = texture( Frame, vec2( f.x, 1.0 - f.y ) );
 	if( Opaque == 1 )
 		c.a = 1.0;
-	else if( Straight == 1 )
-		c.rgb *= c.a;
+	else if( Premultiplied == 1 )
+		c.rgb = c.a > 0.0 ? min( c.rgb / c.a, vec3( 1.0 ) ) : vec3( 0.0 );
 	fragColor = c;
 }
 )";
@@ -79,6 +83,18 @@ std::string formatRate( int n, int d )
 std::string menuLabel( const std::string& name )
 {
 	return name.size() > 60 ? name.substr( 0, 57 ) + "..." : name;
+}
+} // namespace
+
+namespace
+{
+// The preset installer logs once, from the first constructor in Resolume, which
+// can come before InitGL has opened the log: open it here (idempotent, and
+// mkdir(2) rather than a shell) rather than lose the line.
+void presetLog( const std::string& message )
+{
+	somt::diag::init();
+	somt::diag::info( message );
 }
 } // namespace
 
@@ -131,6 +147,10 @@ OmtIn::OmtIn()
 
 	// Nothing else here: Arena constructs every plugin at its startup scan.
 	// The runtime, discovery and any receiver start on the first frame.
+
+	// Resolume's own preset menu: write the bundled presets into its preset
+	// folder before Arena reads it. Once per process; nothing outside Resolume.
+	stoatworks::arena_presets::installBundled( &presetLog );
 }
 
 OmtIn::~OmtIn()
@@ -139,8 +159,15 @@ OmtIn::~OmtIn()
 		somt::Discovery::instance().unsubscribe();
 }
 
+FFResult OmtIn::SetTime( double time )
+{
+	repeatGuard.setTime( time );
+	return CFFGLPlugin::SetTime( time );
+}
+
 FFResult OmtIn::InitGL( const FFGLViewportStruct* vp )
 {
+	somt::HostGLState hostState;
 	somt::diag::init();
 	if( !shader.Compile( kVertex, kFragment ) )
 	{
@@ -159,6 +186,7 @@ FFResult OmtIn::InitGL( const FFGLViewportStruct* vp )
 
 FFResult OmtIn::DeInitGL()
 {
+	somt::HostGLState hostState;
 	shader.FreeGLResources();
 	quad.Release();
 	if( texture )
@@ -299,6 +327,10 @@ bool OmtIn::upload( const somt::VideoFrame& frame )
 
 FFResult OmtIn::ProcessOpenGL( ProcessOpenGLStruct* )
 {
+	somt::HostGLState hostState;
+	// A repeat draw of the same instant shows the frame the first draw took,
+	// so preview, output and thumbnails agree.
+	const bool repeat = repeatGuard.isRepeat();
 	if( !subscribed )
 	{
 		somt::Discovery::instance().subscribe();
@@ -310,7 +342,7 @@ FFResult OmtIn::ProcessOpenGL( ProcessOpenGLStruct* )
 	receiver.setTarget( address );
 	refreshMenu( false );
 
-	if( receiver.takeFrame( front ) )
+	if( !repeat && receiver.takeFrame( front ) )
 	{
 		upload( front );
 		haveFrame = true;
@@ -320,14 +352,11 @@ FFResult OmtIn::ProcessOpenGL( ProcessOpenGLStruct* )
 	}
 	refreshStatus( false );
 
-	GLfloat previousClear[ 4 ];
-	glGetFloatv( GL_COLOR_CLEAR_VALUE, previousClear );
 	const ReceiverStatus st = receiver.status();
 	const bool lost = st.state == ReceiverStatus::State::NoSignal;
 	const bool black = !address.empty() && ( !haveFrame || lost ) && noSignal == NS_BLACK;
 	glClearColor( 0.0f, 0.0f, 0.0f, black ? 1.0f : 0.0f );
 	glClear( GL_COLOR_BUFFER_BIT );
-	glClearColor( previousClear[ 0 ], previousClear[ 1 ], previousClear[ 2 ], previousClear[ 3 ] );
 
 	if( !haveFrame || address.empty() || ( lost && noSignal != NS_HOLD ) )
 		return FF_SUCCESS;
@@ -366,7 +395,7 @@ FFResult OmtIn::ProcessOpenGL( ProcessOpenGLStruct* )
 	shader.Set( "Frame", 0 );
 	shader.Set( "Scale", sx, sy );
 	shader.Set( "Opaque", ( !keepAlpha || !frameAlpha ) ? 1 : 0 );
-	shader.Set( "Straight", ( front.flags & OMTVideoFlags_PreMultiplied ) ? 0 : 1 );
+	shader.Set( "Premultiplied", ( front.flags & OMTVideoFlags_PreMultiplied ) ? 1 : 0 );
 	quad.Draw();
 	return FF_SUCCESS;
 }

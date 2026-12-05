@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<Preset name="Keyed Overlay" uniqueId="OM01" className="SW OMT In">
+  <versionInfo name="Resolume Arena" majorVersion="7" minorVersion="29" microVersion="0" revision="33052"/>
+  <VideoSource storage="0" name="VideoSource" type="GeneratorVideoSource">
+    <RenderPass name="SW OMT In" type="FFGLGenerator" uniqueTypeId="OM01" uniqueId="8217846023889" baseType="Generator">
+      <Params name="Params">
+        <ParamChoice name="Fit" T="FLOAT" default="0" value="0" storeChoices="0"/>
+        <ParamChoice name="No Signal" T="FLOAT" default="0" value="1" storeChoices="0"/>
+        <Param name="Keep Alpha" T="BOOL" default="1" value="1"/>
+      </Params>
+      <FFGLPlugin name="FFGLPlugin" uniqueId="OM01"/>
+    </RenderPass>
+  </VideoSource>
+</Preset>

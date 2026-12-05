@@ -119,8 +119,15 @@ OmtOut::OmtOut()
 
 OmtOut::~OmtOut() = default;
 
+FFResult OmtOut::SetTime( double time )
+{
+	repeatGuard.setTime( time );
+	return CFFGLPlugin::SetTime( time );
+}
+
 FFResult OmtOut::InitGL( const FFGLViewportStruct* vp )
 {
+	somt::HostGLState hostState;
 	somt::diag::init();
 	if( !passShader.Compile( kVertex, kFragment ) || !captureShader.Compile( kVertex, kFragment ) )
 	{
@@ -153,6 +160,7 @@ void OmtOut::releaseSlots()
 
 FFResult OmtOut::DeInitGL()
 {
+	somt::HostGLState hostState;
 	releaseSlots();
 	if( fbo )
 		glDeleteFramebuffers( 1, &fbo );
@@ -413,22 +421,29 @@ FFResult OmtOut::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 	if( pGL->numInputTextures < 1 || !pGL->inputTextures[ 0 ] )
 		return FF_FAIL;
 	const FFGLTextureStruct& input = *pGL->inputTextures[ 0 ];
+	somt::HostGLState hostState;
 
-	updateRate();
-	if( sendOn )
+	// A repeat draw of the same instant (Resolume's preview, output and
+	// thumbnails) passes the picture through and sends nothing: one frame
+	// per instant on the wire, and Auto measures the host's real rate.
+	if( !repeatGuard.isRepeat() )
 	{
-		sender.configure( name, static_cast< int >( kQualities[ std::clamp( quality, 0, 3 ) ] ) );
-		harvest( false );
-		int64_t timestamp = 0;
-		if( dueThisFrame( timestamp ) )
-			issueReadback( input, timestamp );
-	}
-	else
-	{
-		// Off means gone from the network, not a frozen source.
-		sender.configure( name, static_cast< int >( kQualities[ std::clamp( quality, 0, 3 ) ] ), false );
-		if( inFlight > 0 )
-			releaseSlots();
+		updateRate();
+		if( sendOn )
+		{
+			sender.configure( name, static_cast< int >( kQualities[ std::clamp( quality, 0, 3 ) ] ) );
+			harvest( false );
+			int64_t timestamp = 0;
+			if( dueThisFrame( timestamp ) )
+				issueReadback( input, timestamp );
+		}
+		else
+		{
+			// Off means gone from the network, not a frozen source.
+			sender.configure( name, static_cast< int >( kQualities[ std::clamp( quality, 0, 3 ) ] ), false );
+			if( inFlight > 0 )
+				releaseSlots();
+		}
 	}
 	refreshStatus( false );
 

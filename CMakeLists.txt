@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.15)
 
 project(ResolumeOMT
-    VERSION 0.1.0
+    VERSION 0.1.1
     LANGUAGES CXX
 )
 
@@ -73,10 +73,13 @@ add_library(somt_core OBJECT
     source/Sender.h
     source/Sender.cpp
     source/GLState.h
+    source/RepeatGuard.h
     source/OmtIn.h
     source/OmtIn.cpp
     source/OmtOut.h
     source/OmtOut.cpp
+    source/ArenaPresets.h
+    source/ArenaPresets.cpp
 )
 target_include_directories(somt_core PUBLIC source third_party/omt)
 target_link_libraries(somt_core PUBLIC ffgl::sdk)
@@ -84,6 +87,13 @@ target_compile_definitions(somt_core PUBLIC
     RESOLUME_OMT_VERSION="${PROJECT_VERSION}"
     OMT_NO_IMPLICIT_LINK)
 set_target_properties(somt_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+# Arena-native presets (presets/arena/**.xml, built by arena_presets.py),
+# written into Resolume's preset folder on first load under a ledger keyed by
+# OM01. See source/ArenaPresets.h.
+# Anywhere but Resolume it writes nothing.
+include(cmake/ArenaPresets.cmake)
+arena_presets_embed(somt_core "${CMAKE_CURRENT_SOURCE_DIR}/presets/arena" OM01)
 if(NOT MSVC)
     target_compile_options(somt_core PRIVATE -Wall -Wextra -Wno-unused-parameter)
 endif()

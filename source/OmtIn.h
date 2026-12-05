@@ -7,6 +7,7 @@
 
 #include <FFGLSDK.h>
 
+#include "RepeatGuard.h"
 #include "StoatworksAboutParams.h"
 
 #include "Receiver.h"
@@ -29,6 +30,7 @@ public:
 	FFResult InitGL( const FFGLViewportStruct* vp ) override;
 	FFResult ProcessOpenGL( ProcessOpenGLStruct* pGL ) override;
 	FFResult DeInitGL() override;
+	FFResult SetTime( double time ) override;
 
 	FFResult SetFloatParameter( unsigned int index, float value ) override;
 	float GetFloatParameter( unsigned int index ) override;
@@ -76,6 +78,7 @@ private:
 	bool upload( const somt::VideoFrame& frame );
 
 	somt::Receiver receiver;
+	somt::RepeatGuard repeatGuard;
 	bool subscribed = false;
 
 	ffglex::FFGLShader shader;

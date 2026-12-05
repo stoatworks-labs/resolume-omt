@@ -30,6 +30,7 @@
 #include <vector>
 
 #include <mach-o/dyld.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "Discovery.h"
@@ -277,13 +278,39 @@ BarError checkBars( const uint8_t* p, int stride, int w, int h, int layout, bool
 // ---------------------------------------------------------------------------
 // Mini host: feeds a plugin exactly what ProcessOpenGL gets from Resolume.
 // ---------------------------------------------------------------------------
+// --repeat N draws every frame N times at the same host time, as Resolume
+// does for preview, output and thumbnails; --ms sends SetTime in
+// milliseconds, as Resolume does (the harness otherwise sends seconds).
+int g_repeat = 1;
+bool g_ms = false;
+
 struct Host
 {
 	Target out;
 	GLuint input = 0;
 	int inW = 0, inH = 0;
+	int repeat = g_repeat;
+	double time = 0.0;// seconds, one host frame at 60 Hz per draw
 
+	void tick( CFFGLPlugin& plugin )
+	{
+		time += 1.0 / 60.0;
+		plugin.SetTime( g_ms ? time * 1000.0 : time );
+	}
 	void processEffect( CFFGLPlugin& plugin )
+	{
+		tick( plugin );
+		for( int r = 0; r < std::max( 1, repeat ); ++r )
+			drawEffect( plugin );
+	}
+	void processSource( CFFGLPlugin& plugin )
+	{
+		tick( plugin );
+		for( int r = 0; r < std::max( 1, repeat ); ++r )
+			drawSource( plugin );
+	}
+	/// One ProcessOpenGL at whatever host time was last set.
+	void drawEffect( CFFGLPlugin& plugin )
 	{
 		FFGLTextureStruct tex {};
 		tex.Width = tex.HardwareWidth = static_cast< FFUInt32 >( inW );
@@ -297,7 +324,7 @@ struct Host
 		bindTarget( out );
 		plugin.ProcessOpenGL( &p );
 	}
-	void processSource( CFFGLPlugin& plugin )
+	void drawSource( CFFGLPlugin& plugin )
 	{
 		ProcessOpenGLStruct p {};
 		p.HostFBO = out.fbo;
@@ -353,6 +380,24 @@ std::string waitForAddress( OmtOut& out, Host& host, int timeoutMs )
 /// must start nothing: no runtime, no thread, no network.
 void checkScan()
 {
+	// The first constructor in the process, timed, and the log folder it
+	// must not create (the log starts in InitGL, never at Arena's scan).
+	const std::string logDir = std::getenv( "RESOLUME_OMT_LOG_DIR" ) ? std::getenv( "RESOLUME_OMT_LOG_DIR" ) : "";
+	struct stat info {};
+	const bool logBefore = !logDir.empty() && ::stat( logDir.c_str(), &info ) == 0;
+	auto t = clock_::now();
+	auto firstIn = std::make_unique< OmtIn >();
+	const double inUs = std::chrono::duration< double, std::micro >( clock_::now() - t ).count();
+	t = clock_::now();
+	auto firstOut = std::make_unique< OmtOut >();
+	const double outUs = std::chrono::duration< double, std::micro >( clock_::now() - t ).count();
+	firstIn.reset();
+	firstOut.reset();
+	const bool logAfter = !logDir.empty() && ::stat( logDir.c_str(), &info ) == 0;
+	report( inUs < 1000.0 && outUs < 1000.0 && !logAfter && !logBefore, "scan.construct",
+	        "first constructors: In " + fmt( "%.0f us", inUs ) + ", Out " + fmt( "%.0f us", outUs ) + "; log folder "
+	            + ( logAfter ? "CREATED" : "untouched" ) );
+
 	const bool before = libomtLoaded();
 	for( int i = 0; i < 8; ++i )
 	{
@@ -530,7 +575,10 @@ void checkOut( int w, int h, bool alpha, const char* label )
 }
 
 /// libomt's sender -> OMT In: orientation, colour, alpha, fit.
-void checkIn( int srcW, int srcH, int outW, int outH, bool alpha, int fit, const char* label )
+/// premulSender: the sender sends premultiplied colour and says so with
+/// OMTVideoFlags_PreMultiplied. Either way In must hand Resolume STRAIGHT
+/// alpha: Resolume reads an FFGL source's output as straight.
+void checkIn( int srcW, int srcH, int outW, int outH, bool alpha, int fit, const char* label, bool premulSender = false )
 {
 	const somt::OmtApi* a = api();
 	const std::string name = prefix() + "-src-" + label;
@@ -548,8 +596,10 @@ void checkIn( int srcW, int srcH, int outW, int outH, bool alpha, int fit, const
 
 	auto sendCard = [ & ]( uint32_t f ) {
 		std::vector< uint8_t > rgba = card( srcW, srcH, f, alpha );
+		if( premulSender )
+			rgba = premultiply( rgba );
 		for( size_t i = 0; i < rgba.size(); i += 4 )
-			std::swap( rgba[ i ], rgba[ i + 2 ] );// to BGRA, straight alpha
+			std::swap( rgba[ i ], rgba[ i + 2 ] );// to BGRA
 		OMTMediaFrame frame {};
 		frame.Type = OMTFrameType_Video;
 		frame.Codec = OMTCodec_BGRA;
@@ -557,6 +607,8 @@ void checkIn( int srcW, int srcH, int outW, int outH, bool alpha, int fit, const
 		frame.Height = srcH;
 		frame.Stride = srcW * 4;
 		frame.Flags = alpha ? OMTVideoFlags_Alpha : OMTVideoFlags_None;
+		if( alpha && premulSender )
+			frame.Flags = static_cast< OMTVideoFlags >( frame.Flags | OMTVideoFlags_PreMultiplied );
 		frame.FrameRateN = 60;
 		frame.FrameRateD = 1;
 		frame.AspectRatio = static_cast< float >( srcW ) / srcH;
@@ -603,9 +655,9 @@ void checkIn( int srcW, int srcH, int outW, int outH, bool alpha, int fit, const
 	for( int y = 0; y < ph; ++y )
 		std::memcpy( &inner[ static_cast< size_t >( y ) * pw * 4 ], &shown[ ( static_cast< size_t >( y0 + y ) * outW + x0 ) * 4 ],
 		             static_cast< size_t >( pw ) * 4 );
-	const BarError e = checkBars( inner.data(), pw * 4, pw, ph, 0, alpha, true );
+	const BarError e = checkBars( inner.data(), pw * 4, pw, ph, 0, alpha, false );
 	report( e.upright, std::string( "in." ) + label + ".upright", e.upright ? "bars on top, counter at the bottom" : "UPSIDE DOWN" );
-	report( e.worst <= 10.0, std::string( "in." ) + label + ".colour", "worst bar-centre error " + fmt( "%.1f levels", e.worst ) + " (premultiplied; limit 10)" );
+	report( e.worst <= 10.0, std::string( "in." ) + label + ".colour", "worst bar-centre error " + fmt( "%.1f levels", e.worst ) + " (straight out; limit 10)" );
 	if( fit == OmtIn::FIT_FIT && ( x0 > 0 || y0 > 0 ) )
 	{
 		// The bars must be clear, and the picture's edge where Fit puts it.
@@ -943,6 +995,596 @@ void checkChurn()
 }
 
 
+/// Resolume draws each instant two or more times (preview, output,
+/// thumbnails) with SetTime repeating the same time. OMT Out must send one
+/// frame per instant, labelled with the host's real rate, and OMT In must show
+/// the same frame in every draw of one instant.
+void checkRepeat()
+{
+	{
+		const int w = 640, h = 360;
+		Host host;
+		host.repeat = 3;
+		host.out = makeTarget( w, h );
+		host.inW = w;
+		host.inH = h;
+		glGenTextures( 1, &host.input );
+		uploadTexture( host.input, premultiply( card( w, h, 0, false ) ), w, h );
+		OmtOut out;
+		initPlugin( out, w, h );
+		out.SetTextParameter( OmtOut::P_NAME, ( prefix() + "-repeat" ).c_str() );
+		const std::string address = waitForAddress( out, host, 5000 );
+		const somt::OmtApi* a = api();
+		omt_receive_t* rx = a->receive_create( address.c_str(), OMTFrameType_Video, OMTPreferredVideoFormat_BGRA, OMTReceiveFlags_None );
+		int frames = 0, dupes = 0, labelN = 0, labelD = 0, hostFrames = 0;
+		long lastCounter = -1;
+		const auto start = clock_::now();
+		uint32_t f = 1;
+		// Opaque, so premultiplied is the card itself; only the counter rows
+		// change, so the host keeps a true 60 Hz.
+		std::vector< uint8_t > frameCard = card( w, h, 0, false );
+		auto nextFrame = start;
+		while( clock_::now() - start < std::chrono::milliseconds( 4500 ) )
+		{
+			for( int y = 3 * h / 4; y < h; ++y )
+				for( int x = 0; x < w; ++x )
+				{
+					uint8_t* q = &frameCard[ ( static_cast< size_t >( y ) * w + x ) * 4 ];
+					q[ 0 ] = q[ 1 ] = q[ 2 ] = ( f >> std::min( 15, x * 16 / w ) ) & 1u ? 235 : 16;
+				}
+			++f;
+			uploadTexture( host.input, frameCard, w, h );
+			host.processEffect( out );// three draws at one host time
+			if( clock_::now() - start >= std::chrono::milliseconds( 1500 ) )
+				++hostFrames;
+			while( OMTMediaFrame* m = a->receive( rx, OMTFrameType_Video, 0 ) )
+			{
+				if( clock_::now() - start < std::chrono::milliseconds( 1500 ) )
+					continue;// Auto settles on a rate over about a second
+				++frames;
+				labelN = m->FrameRateN;
+				labelD = m->FrameRateD;
+				const long c = decodeCounter( static_cast< const uint8_t* >( m->Data ), m->Stride, w, h, 1 );
+				if( c >= 0 && c == lastCounter )
+					++dupes;
+				if( c >= 0 )
+					lastCounter = c;
+			}
+			nextFrame += std::chrono::microseconds( 16667 );// a fixed 60 Hz grid
+			std::this_thread::sleep_until( nextFrame );
+		}
+		a->receive_destroy( rx );
+		const double wire = frames / 3.0, hostRate = hostFrames / 3.0;
+		report( std::fabs( wire - hostRate ) < 4.0 && dupes <= 2 && labelN == 60 && labelD == 1 && std::fabs( hostRate - 60.0 ) < 4.0, "out.repeat",
+		        fmt( "%.1f Hz host", hostRate ) + " drawing each frame 3 times, Auto: " + fmt( "%.1f frames/s on the wire", wire ) + ", "
+		            + std::to_string( dupes ) + " sent twice, labelled " + std::to_string( labelN ) + "/" + std::to_string( labelD ) );
+		out.DeInitGL();
+		glDeleteTextures( 1, &host.input );
+		freeTarget( host.out );
+	}
+	{
+		const int w = 640, h = 360;
+		const somt::OmtApi* a = api();
+		const std::string name = prefix() + "-src-repeat";
+		omt_send_t* tx = a->send_create( name.c_str(), OMTQuality_Default );
+		char buffer[ 512 ] = {};
+		a->send_getaddress( tx, buffer, sizeof( buffer ) );
+		std::vector< uint8_t > bgra;
+		auto sendCard = [ & ]( uint32_t f ) {
+			bgra = card( w, h, f, false );
+			for( size_t i = 0; i < bgra.size(); i += 4 )
+				std::swap( bgra[ i ], bgra[ i + 2 ] );
+			OMTMediaFrame frame {};
+			frame.Type = OMTFrameType_Video;
+			frame.Codec = OMTCodec_BGRA;
+			frame.Width = w;
+			frame.Height = h;
+			frame.Stride = w * 4;
+			frame.FrameRateN = 60;
+			frame.FrameRateD = 1;
+			frame.AspectRatio = static_cast< float >( w ) / h;
+			frame.ColorSpace = OMTColorSpace_BT601;
+			frame.Timestamp = -1;
+			frame.Data = bgra.data();
+			frame.DataLength = static_cast< int >( bgra.size() );
+			a->send( tx, &frame );
+		};
+		Host host;
+		host.out = makeTarget( w, h );
+		OmtIn in;
+		initPlugin( in, w, h );
+		in.SetTextParameter( OmtIn::P_ADDRESS, buffer );
+		const auto until = clock_::now() + std::chrono::seconds( 6 );
+		uint32_t f = 0;
+		while( clock_::now() < until && in.framesUploaded() < 5 )
+		{
+			sendCard( f++ );
+			host.processSource( in );
+			sleepMs( 16 );
+		}
+		// Each instant: draw, a new frame arrives, draw again at the same time
+		// (Resolume's output after its preview). Both draws must show one
+		// frame; the next instant must show the newest.
+		int split = 0, stale = 0, unreadable = 0, instants = 0;
+		for( int k = 0; k < 20; ++k )
+		{
+			const uint32_t first = 1000 + 2 * k, second = first + 1;
+			host.tick( in );
+			sendCard( first );
+			sleepMs( 80 );
+			host.drawSource( in );
+			const long ca = decodeCounter( readTarget( host.out ).data(), w * 4, w, h, 1 );
+			sendCard( second );
+			sleepMs( 80 );
+			host.drawSource( in );
+			const long cb = decodeCounter( readTarget( host.out ).data(), w * 4, w, h, 1 );
+			if( ca < 0 || cb < 0 )
+				++unreadable;
+			else if( ca != cb )
+				++split;
+			host.tick( in );
+			host.drawSource( in );
+			const long cn = decodeCounter( readTarget( host.out ).data(), w * 4, w, h, 1 );
+			if( cn != static_cast< long >( second ) )
+				++stale;
+			++instants;
+		}
+		report( split == 0 && stale == 0 && unreadable == 0, "in.repeat",
+		        std::to_string( split ) + " of " + std::to_string( instants ) + " instants showed two frames across one host time, "
+		            + std::to_string( stale ) + " next instants not on the newest frame, " + std::to_string( unreadable ) + " unreadable" );
+		in.DeInitGL();
+		freeTarget( host.out );
+		a->send_destroy( tx );
+	}
+}
+
+// ---------------------------------------------------------------------------
+// GL state: everything a host can have bound when it calls the plugin.
+// ---------------------------------------------------------------------------
+struct GLSnap
+{
+	std::vector< std::pair< const char*, double > > v;
+	void add( const char* n, double x ) { v.emplace_back( n, x ); }
+};
+
+GLSnap snapGL()
+{
+	GLSnap s;
+	GLint i = 0;
+	GLfloat f4[ 4 ];
+	GLint i4[ 4 ];
+	auto gi = [ & ]( const char* n, GLenum e ) {
+		glGetIntegerv( e, &i );
+		s.add( n, i );
+	};
+	gi( "program", GL_CURRENT_PROGRAM );
+	gi( "active texture", GL_ACTIVE_TEXTURE );
+	gi( "texture on active unit", GL_TEXTURE_BINDING_2D );
+	GLint active = 0;
+	glGetIntegerv( GL_ACTIVE_TEXTURE, &active );
+	glActiveTexture( GL_TEXTURE0 );
+	gi( "texture on unit 0", GL_TEXTURE_BINDING_2D );
+	glActiveTexture( static_cast< GLenum >( active ) );
+	gi( "VAO", GL_VERTEX_ARRAY_BINDING );
+	gi( "array buffer", GL_ARRAY_BUFFER_BINDING );
+	gi( "draw framebuffer", GL_DRAW_FRAMEBUFFER_BINDING );
+	gi( "read framebuffer", GL_READ_FRAMEBUFFER_BINDING );
+	gi( "renderbuffer", GL_RENDERBUFFER_BINDING );
+	gi( "pixel pack buffer", GL_PIXEL_PACK_BUFFER_BINDING );
+	gi( "pixel unpack buffer", GL_PIXEL_UNPACK_BUFFER_BINDING );
+	gi( "pack alignment", GL_PACK_ALIGNMENT );
+	gi( "unpack alignment", GL_UNPACK_ALIGNMENT );
+	gi( "pack row length", GL_PACK_ROW_LENGTH );
+	gi( "unpack row length", GL_UNPACK_ROW_LENGTH );
+	gi( "blend src rgb", GL_BLEND_SRC_RGB );
+	gi( "blend dst rgb", GL_BLEND_DST_RGB );
+	gi( "blend src alpha", GL_BLEND_SRC_ALPHA );
+	gi( "blend dst alpha", GL_BLEND_DST_ALPHA );
+	gi( "blend equation rgb", GL_BLEND_EQUATION_RGB );
+	gi( "blend equation alpha", GL_BLEND_EQUATION_ALPHA );
+	s.add( "blend", glIsEnabled( GL_BLEND ) );
+	s.add( "depth test", glIsEnabled( GL_DEPTH_TEST ) );
+	s.add( "scissor test", glIsEnabled( GL_SCISSOR_TEST ) );
+	glGetIntegerv( GL_VIEWPORT, i4 );
+	s.add( "viewport x", i4[ 0 ] );
+	s.add( "viewport w", i4[ 2 ] );
+	s.add( "viewport h", i4[ 3 ] );
+	glGetFloatv( GL_COLOR_CLEAR_VALUE, f4 );
+	s.add( "clear red", f4[ 0 ] );
+	s.add( "clear alpha", f4[ 3 ] );
+	return s;
+}
+
+/// The names that differ between two snapshots.
+std::string diffGL( const GLSnap& a, const GLSnap& b )
+{
+	std::string out;
+	for( size_t i = 0; i < a.v.size() && i < b.v.size(); ++i )
+		if( a.v[ i ].second != b.v[ i ].second )
+			out += std::string( out.empty() ? "" : ", " ) + a.v[ i ].first;
+	return out;
+}
+
+/// A host that has its own program, VAO, buffers, textures on two units,
+/// blending and odd pixel-store settings bound when it calls the plugin.
+struct DirtyHost
+{
+	GLuint program = 0, vao = 0, vbo = 0, rb = 0, pack = 0, unpack = 0, tex0 = 0, tex3 = 0;
+	Target read;
+
+	DirtyHost()
+	{
+		const char* vs = "#version 410 core\nlayout(location=0) in vec4 p;\nvoid main(){ gl_Position = p; }\n";
+		const char* fs = "#version 410 core\nout vec4 c;\nvoid main(){ c = vec4(1.0); }\n";
+		const GLuint v = glCreateShader( GL_VERTEX_SHADER ), fr = glCreateShader( GL_FRAGMENT_SHADER );
+		glShaderSource( v, 1, &vs, nullptr );
+		glShaderSource( fr, 1, &fs, nullptr );
+		glCompileShader( v );
+		glCompileShader( fr );
+		program = glCreateProgram();
+		glAttachShader( program, v );
+		glAttachShader( program, fr );
+		glLinkProgram( program );
+		glDeleteShader( v );
+		glDeleteShader( fr );
+		glGenVertexArrays( 1, &vao );
+		glGenBuffers( 1, &vbo );
+		glGenRenderbuffers( 1, &rb );
+		glGenBuffers( 1, &pack );
+		glGenBuffers( 1, &unpack );
+		glBindBuffer( GL_PIXEL_PACK_BUFFER, pack );
+		glBufferData( GL_PIXEL_PACK_BUFFER, 64, nullptr, GL_STREAM_READ );
+		glBindBuffer( GL_PIXEL_UNPACK_BUFFER, unpack );
+		glBufferData( GL_PIXEL_UNPACK_BUFFER, 64, nullptr, GL_STREAM_DRAW );
+		glBindBuffer( GL_PIXEL_PACK_BUFFER, 0 );
+		glBindBuffer( GL_PIXEL_UNPACK_BUFFER, 0 );
+		glGenTextures( 1, &tex0 );
+		glGenTextures( 1, &tex3 );
+		glBindTexture( GL_TEXTURE_2D, tex0 );
+		glTexImage2D( GL_TEXTURE_2D, 0, GL_RGBA8, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr );
+		glBindTexture( GL_TEXTURE_2D, tex3 );
+		glTexImage2D( GL_TEXTURE_2D, 0, GL_RGBA8, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr );
+		glBindTexture( GL_TEXTURE_2D, 0 );
+		read = makeTarget( 16, 16 );
+	}
+	~DirtyHost()
+	{
+		clean();
+		glDeleteProgram( program );
+		glDeleteVertexArrays( 1, &vao );
+		GLuint b[] = { vbo, pack, unpack };
+		glDeleteBuffers( 3, b );
+		glDeleteRenderbuffers( 1, &rb );
+		GLuint t[] = { tex0, tex3 };
+		glDeleteTextures( 2, t );
+		freeTarget( read );
+	}
+	/// Bind everything, with `draw` as the draw framebuffer.
+	void dirty( const Target& draw )
+	{
+		glUseProgram( program );
+		glBindVertexArray( vao );
+		glBindBuffer( GL_ARRAY_BUFFER, vbo );
+		glActiveTexture( GL_TEXTURE0 );
+		glBindTexture( GL_TEXTURE_2D, tex0 );
+		glActiveTexture( GL_TEXTURE3 );
+		glBindTexture( GL_TEXTURE_2D, tex3 );
+		glBindRenderbuffer( GL_RENDERBUFFER, rb );
+		glBindBuffer( GL_PIXEL_PACK_BUFFER, pack );
+		glBindBuffer( GL_PIXEL_UNPACK_BUFFER, unpack );
+		glPixelStorei( GL_PACK_ALIGNMENT, 1 );
+		glPixelStorei( GL_UNPACK_ALIGNMENT, 2 );
+		glPixelStorei( GL_PACK_ROW_LENGTH, 7 );
+		glPixelStorei( GL_UNPACK_ROW_LENGTH, 5 );
+		glEnable( GL_BLEND );
+		glBlendFuncSeparate( GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA );
+		glBlendEquationSeparate( GL_FUNC_ADD, GL_MAX );
+		glClearColor( 0.1f, 0.2f, 0.3f, 0.4f );
+		glBindFramebuffer( GL_DRAW_FRAMEBUFFER, draw.fbo );
+		glBindFramebuffer( GL_READ_FRAMEBUFFER, read.fbo );
+		glViewport( 0, 0, draw.w, draw.h );
+	}
+	/// Back to what the harness's own uploads and readbacks expect.
+	void clean()
+	{
+		glUseProgram( 0 );
+		glBindVertexArray( 0 );
+		glBindBuffer( GL_ARRAY_BUFFER, 0 );
+		glActiveTexture( GL_TEXTURE3 );
+		glBindTexture( GL_TEXTURE_2D, 0 );
+		glActiveTexture( GL_TEXTURE0 );
+		glBindTexture( GL_TEXTURE_2D, 0 );
+		glBindRenderbuffer( GL_RENDERBUFFER, 0 );
+		glBindBuffer( GL_PIXEL_PACK_BUFFER, 0 );
+		glBindBuffer( GL_PIXEL_UNPACK_BUFFER, 0 );
+		glPixelStorei( GL_PACK_ALIGNMENT, 4 );
+		glPixelStorei( GL_UNPACK_ALIGNMENT, 4 );
+		glPixelStorei( GL_PACK_ROW_LENGTH, 0 );
+		glPixelStorei( GL_UNPACK_ROW_LENGTH, 0 );
+		glDisable( GL_BLEND );
+		glBlendFunc( GL_ONE, GL_ZERO );
+		glBlendEquation( GL_FUNC_ADD );
+		glClearColor( 0, 0, 0, 0 );
+	}
+};
+
+/// Both plugins must leave a host's GL state as they found it, from InitGL,
+/// ProcessOpenGL and DeInitGL, and a host's blending must not get into the
+/// picture.
+void checkGLState()
+{
+	const int w = 320, h = 180;
+	DirtyHost dh;
+	{
+		// OMT Out: InitGL, frames through the readback and harvest, DeInitGL.
+		Host host;
+		host.out = makeTarget( w, h );
+		host.inW = w;
+		host.inH = h;
+		glGenTextures( 1, &host.input );
+		const std::vector< uint8_t > input = premultiply( card( w, h, 0, true ) );
+		uploadTexture( host.input, input, w, h );
+		OmtOut out;
+		std::string leaks;
+		auto call = [ & ]( const char* what, const std::function< void() >& fn ) {
+			dh.dirty( host.out );
+			const GLSnap before = snapGL();
+			fn();
+			const std::string d = diffGL( before, snapGL() );
+			dh.clean();
+			if( !d.empty() && leaks.find( what ) == std::string::npos )
+				leaks += std::string( leaks.empty() ? "" : "; " ) + what + ": " + d;
+		};
+		call( "InitGL", [ & ] { initPlugin( out, w, h ); } );
+		out.SetTextParameter( OmtOut::P_NAME, ( prefix() + "-glstate" ).c_str() );
+		out.SetFloatParameter( OmtOut::P_ALPHA, 1.0f );
+		int maxDiff = 0;
+		for( int f = 0; f < 30; ++f )
+		{
+			// The target holds something else (opaque red): the pass-through
+			// must replace it, not blend over it.
+			glBindFramebuffer( GL_FRAMEBUFFER, host.out.fbo );
+			glClearColor( 1, 0, 0, 1 );
+			glClear( GL_COLOR_BUFFER_BIT );
+			glClearColor( 0, 0, 0, 0 );
+			call( "ProcessOpenGL", [ & ] {
+				host.tick( out );
+				FFGLTextureStruct tex {};
+				tex.Width = tex.HardwareWidth = w;
+				tex.Height = tex.HardwareHeight = h;
+				tex.Handle = host.input;
+				FFGLTextureStruct* list[ 1 ] = { &tex };
+				ProcessOpenGLStruct p {};
+				p.numInputTextures = 1;
+				p.inputTextures = list;
+				p.HostFBO = host.out.fbo;
+				out.ProcessOpenGL( &p );
+			} );
+			if( f == 29 )
+			{
+				const std::vector< uint8_t > got = readTarget( host.out );
+				for( size_t i = 0; i < got.size(); ++i )
+					maxDiff = std::max( maxDiff, std::abs( static_cast< int >( got[ i ] ) - static_cast< int >( input[ i ] ) ) );
+			}
+			sleepMs( 16 );
+		}
+		const somt::SenderStatus st = out.senderStatus();
+		call( "DeInitGL", [ & ] { out.DeInitGL(); } );
+		report( leaks.empty() && st.sent > 0, "glstate.out",
+		        ( leaks.empty() ? std::string( "host state intact through InitGL, 30 frames, DeInitGL" ) : "LEAKED " + leaks ) + " (" + std::to_string( st.sent )
+		            + " frames sent)" );
+		report( maxDiff <= 1, "glstate.out.blend", "host left blending on: pass-through max diff " + std::to_string( maxDiff ) + " levels" );
+		glDeleteTextures( 1, &host.input );
+		freeTarget( host.out );
+	}
+	{
+		// OMT In: InitGL, frames through the upload, DeInitGL.
+		const somt::OmtApi* a = api();
+		const std::string name = prefix() + "-src-glstate";
+		omt_send_t* tx = a->send_create( name.c_str(), OMTQuality_Default );
+		char buffer[ 512 ] = {};
+		a->send_getaddress( tx, buffer, sizeof( buffer ) );
+		std::vector< uint8_t > bgra = card( w, h, 0, true );
+		for( size_t i = 0; i < bgra.size(); i += 4 )
+			std::swap( bgra[ i ], bgra[ i + 2 ] );
+		OMTMediaFrame frame {};
+		frame.Type = OMTFrameType_Video;
+		frame.Codec = OMTCodec_BGRA;
+		frame.Width = w;
+		frame.Height = h;
+		frame.Stride = w * 4;
+		frame.Flags = OMTVideoFlags_Alpha;
+		frame.FrameRateN = 60;
+		frame.FrameRateD = 1;
+		frame.AspectRatio = static_cast< float >( w ) / h;
+		frame.ColorSpace = OMTColorSpace_BT601;
+		frame.Timestamp = -1;
+		frame.Data = bgra.data();
+		frame.DataLength = static_cast< int >( bgra.size() );
+
+		Host host;
+		host.out = makeTarget( w, h );
+		OmtIn in;
+		std::string leaks;
+		auto call = [ & ]( const char* what, const std::function< void() >& fn ) {
+			dh.dirty( host.out );
+			const GLSnap before = snapGL();
+			fn();
+			const std::string d = diffGL( before, snapGL() );
+			dh.clean();
+			if( !d.empty() && leaks.find( what ) == std::string::npos )
+				leaks += std::string( leaks.empty() ? "" : "; " ) + what + ": " + d;
+		};
+		auto draw = [ & ] {
+			ProcessOpenGLStruct p {};
+			p.HostFBO = host.out.fbo;
+			in.ProcessOpenGL( &p );
+		};
+		call( "InitGL", [ & ] { initPlugin( in, w, h ); } );
+		in.SetTextParameter( OmtIn::P_ADDRESS, buffer );
+		const auto until = clock_::now() + std::chrono::seconds( 6 );
+		while( clock_::now() < until && in.framesUploaded() < 10 )
+		{
+			a->send( tx, &frame );
+			call( "ProcessOpenGL", [ & ] {
+				host.tick( in );
+				draw();
+			} );
+			sleepMs( 16 );
+		}
+		// The same frame drawn with a clean host and with blending left on.
+		sleepMs( 200 );
+		host.tick( in );
+		bindTarget( host.out );
+		draw();
+		const std::vector< uint8_t > clean = readTarget( host.out );
+		host.tick( in );
+		call( "ProcessOpenGL", draw );
+		const std::vector< uint8_t > blended = readTarget( host.out );
+		int maxDiff = 0;
+		for( size_t i = 0; i < clean.size(); ++i )
+			maxDiff = std::max( maxDiff, std::abs( static_cast< int >( clean[ i ] ) - static_cast< int >( blended[ i ] ) ) );
+		const uint64_t uploads = in.framesUploaded();
+		call( "DeInitGL", [ & ] { in.DeInitGL(); } );
+		report( leaks.empty() && uploads >= 10, "glstate.in",
+		        ( leaks.empty() ? std::string( "host state intact through InitGL, frames with uploads, DeInitGL" ) : "LEAKED " + leaks ) + " ("
+		            + std::to_string( uploads ) + " uploads)" );
+		report( maxDiff <= 1, "glstate.in.blend", "host left blending on: picture max diff " + std::to_string( maxDiff ) + " levels from a clean host" );
+		freeTarget( host.out );
+		a->send_destroy( tx );
+	}
+}
+
+/// What a stuck network costs the render thread and the host's teardown:
+/// the worst single frame of OMT Out with no receiver and with a receiver that
+/// connects and then never reads, and how long destroying each plugin takes
+/// with its worker in those states.
+void checkTeardown()
+{
+	const int w = 1920, h = 1080;
+	// First, if nothing has loaded the runtime yet (--only stall): an OMT In
+	// destroyed one frame after it started, while its workers load libomt.
+	std::string firstLoad = "n/a (runtime already loaded; run --only stall)";
+	double firstLoadMs = 0;
+	if( !libomtLoaded() )
+	{
+		Host h0;
+		h0.out = makeTarget( 64, 64 );
+		auto in0 = std::make_unique< OmtIn >();
+		initPlugin( *in0, 64, 64 );
+		in0->SetTextParameter( OmtIn::P_ADDRESS, "NOWHERE (nothing)" );
+		h0.processSource( *in0 );
+		const auto t0 = clock_::now();
+		in0->DeInitGL();
+		in0.reset();
+		firstLoadMs = std::chrono::duration< double, std::milli >( clock_::now() - t0 ).count();
+		firstLoad = fmt( "%.1f ms", firstLoadMs );
+		freeTarget( h0.out );
+	}
+	const somt::OmtApi* a = api();
+	auto worstFrame = [ & ]( OmtOut& out, Host& host, int ms ) {
+		double worst = 0;
+		const auto end = clock_::now() + std::chrono::milliseconds( ms );
+		uint32_t f = 0;
+		while( clock_::now() < end )
+		{
+			const auto frameStart = clock_::now();
+			if( ( f++ & 7 ) == 0 )
+				uploadTexture( host.input, premultiply( card( w, h, f, false ) ), w, h );
+			const auto t = clock_::now();
+			host.processEffect( out );
+			glFinish();
+			worst = std::max( worst, std::chrono::duration< double, std::milli >( clock_::now() - t ).count() );
+			std::this_thread::sleep_until( frameStart + std::chrono::microseconds( 16667 ) );
+		}
+		return worst;
+	};
+
+	Host host;
+	host.out = makeTarget( w, h );
+	host.inW = w;
+	host.inH = h;
+	glGenTextures( 1, &host.input );
+	uploadTexture( host.input, premultiply( card( w, h, 0, false ) ), w, h );
+	auto out = std::make_unique< OmtOut >();
+	initPlugin( *out, w, h );
+	out->SetTextParameter( OmtOut::P_NAME, ( prefix() + "-stall" ).c_str() );
+	const std::string address = waitForAddress( *out, host, 5000 );
+	worstFrame( *out, host, 500 );// warm up
+	const double alone = worstFrame( *out, host, 2000 );
+	omt_receive_t* rx = a->receive_create( address.c_str(), OMTFrameType_Video, OMTPreferredVideoFormat_BGRA, OMTReceiveFlags_None );
+	for( int i = 0; i < 10; ++i )
+		a->receive( rx, OMTFrameType_Video, 50 );// connect and read a little, then stop reading
+	const somt::SenderStatus s0 = out->senderStatus();
+	const double stalled = worstFrame( *out, host, 4000 );
+	const somt::SenderStatus s1 = out->senderStatus();
+	auto t = clock_::now();
+	out->DeInitGL();
+	out.reset();
+	const double outTeardown = std::chrono::duration< double, std::milli >( clock_::now() - t ).count();
+	a->receive_destroy( rx );
+	report( alone < 16.0 && stalled < 16.0, "stall.out.frame",
+	        "worst render-thread frame (glFinish included) with no receiver " + fmt( "%.2f ms", alone ) + ", with a receiver that stopped reading "
+	            + fmt( "%.2f ms", stalled ) + "; sender sent " + std::to_string( s1.sent - s0.sent ) + " and dropped "
+	            + std::to_string( s1.dropped - s0.dropped ) + " meanwhile" );
+
+	// OMT In: destroyed while its source has stopped, and while it waits on
+	// an address that nothing answers.
+	const std::string name = prefix() + "-src-stall";
+	omt_send_t* tx = a->send_create( name.c_str(), OMTQuality_Default );
+	char buffer[ 512 ] = {};
+	a->send_getaddress( tx, buffer, sizeof( buffer ) );
+	std::vector< uint8_t > bgra = card( 640, 360, 0, false );
+	OMTMediaFrame frame {};
+	frame.Type = OMTFrameType_Video;
+	frame.Codec = OMTCodec_BGRA;
+	frame.Width = 640;
+	frame.Height = 360;
+	frame.Stride = 640 * 4;
+	frame.FrameRateN = 60;
+	frame.FrameRateD = 1;
+	frame.Timestamp = -1;
+	frame.Data = bgra.data();
+	frame.DataLength = static_cast< int >( bgra.size() );
+	Host inHost;
+	inHost.out = makeTarget( 640, 360 );
+	auto in = std::make_unique< OmtIn >();
+	initPlugin( *in, 640, 360 );
+	in->SetTextParameter( OmtIn::P_ADDRESS, buffer );
+	const auto until = clock_::now() + std::chrono::seconds( 5 );
+	while( clock_::now() < until && in->framesUploaded() < 5 )
+	{
+		a->send( tx, &frame );
+		inHost.processSource( *in );
+		sleepMs( 16 );
+	}
+	sleepMs( 500 );// the source goes quiet
+	t = clock_::now();
+	in->DeInitGL();
+	in.reset();
+	const double inQuiet = std::chrono::duration< double, std::milli >( clock_::now() - t ).count();
+	a->send_destroy( tx );
+
+	in = std::make_unique< OmtIn >();
+	initPlugin( *in, 640, 360 );
+	in->SetTextParameter( OmtIn::P_ADDRESS, "omt://192.0.2.1:6400" );// TEST-NET-1: never answers
+	for( int i = 0; i < 30; ++i )
+	{
+		inHost.processSource( *in );
+		sleepMs( 16 );
+	}
+	t = clock_::now();
+	in->DeInitGL();
+	in.reset();
+	const double inDead = std::chrono::duration< double, std::milli >( clock_::now() - t ).count();
+	report( outTeardown < 250.0 && inQuiet < 250.0 && inDead < 250.0 && firstLoadMs < 1000.0, "stall.teardown",
+	        "destroy took: Out with a stalled receiver " + fmt( "%.1f ms", outTeardown ) + ", In with a quiet source " + fmt( "%.1f ms", inQuiet )
+	            + ", In on an address that never answers " + fmt( "%.1f ms", inDead ) + ", In during the runtime's first load " + firstLoad );
+	glDeleteTextures( 1, &host.input );
+	freeTarget( host.out );
+	freeTarget( inHost.out );
+}
+
 /// --serve NAME SECONDS: a live 1920x1080 60 fps test card as an OMT source,
 /// for feeding a real host. The counter advances by one per frame.
 int serve( const std::string& name, double seconds, bool alpha )
@@ -1065,7 +1707,7 @@ int probe( const std::string& address, double seconds )
 int main( int argc, char** argv )
 {
 	std::string only;
-	const std::vector< std::string > all = { "scan", "names", "out", "in", "loop", "unique", "pace", "bench", "churn" };
+	const std::vector< std::string > all = { "scan", "names", "out", "in", "loop", "unique", "pace", "bench", "churn", "repeat", "glstate", "stall" };
 	for( int i = 1; i < argc; ++i )
 	{
 		const std::string a = argv[ i ];
@@ -1080,6 +1722,10 @@ int main( int argc, char** argv )
 		}
 		else if( a == "--probe" && i + 2 < argc )
 			return probe( argv[ i + 1 ], std::atof( argv[ i + 2 ] ) );
+		else if( a == "--repeat" && i + 1 < argc )
+			g_repeat = std::max( 1, std::atoi( argv[ ++i ] ) );
+		else if( a == "--ms" )
+			g_ms = true;
 		else if( a == "--list" )
 		{
 			for( const auto& n : all )
@@ -1094,6 +1740,15 @@ int main( int argc, char** argv )
 		// Keep libomt's logs and settings out of ~/.OMT while testing.
 		static std::string store = std::string( std::getenv( "TMPDIR" ) ? std::getenv( "TMPDIR" ) : "/tmp" ) + "/omttest-store";
 		setenv( "OMT_STORAGE_PATH", store.c_str(), 0 );
+	}
+
+	if( std::getenv( "RESOLUME_OMT_LOG_DIR" ) == nullptr )
+	{
+		// The harness's log in a fresh folder of its own, which scan.construct
+		// also uses to see that constructing creates nothing.
+		static std::string logs = std::string( std::getenv( "TMPDIR" ) ? std::getenv( "TMPDIR" ) : "/tmp" ) + "/omttest-logs-"
+		                          + std::to_string( getpid() );
+		setenv( "RESOLUME_OMT_LOG_DIR", logs.c_str(), 0 );
 	}
 
 	if( !makeContext() )
@@ -1117,6 +1772,7 @@ int main( int argc, char** argv )
 		checkIn( 1920, 1080, 1920, 1080, false, OmtIn::FIT_FIT, "1080" );
 		checkIn( 1280, 720, 1280, 720, true, OmtIn::FIT_STRETCH, "720a" );
 		checkIn( 640, 480, 1280, 720, false, OmtIn::FIT_FIT, "4x3fit" );
+		checkIn( 1280, 720, 1280, 720, true, OmtIn::FIT_STRETCH, "720p", true );
 	}
 	if( want( "loop" ) )
 		checkLoop();
@@ -1131,6 +1787,12 @@ int main( int argc, char** argv )
 	}
 	if( want( "churn" ) )
 		checkChurn();
+	if( want( "repeat" ) )
+		checkRepeat();
+	if( want( "glstate" ) )
+		checkGLState();
+	if( want( "stall" ) )
+		checkTeardown();
 
 	std::printf( "runtime: %s\n%d failure(s)\n", somt::omtRuntimePath().c_str(), failures );
 	return failures;
