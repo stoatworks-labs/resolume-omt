@@ -28,14 +28,14 @@ source won't connect.
 
 ## Download
 
-**[v0.1.0](https://github.com/stoatworks-labs/resolume-omt/releases/tag/v0.1.0)** — prebuilt for macOS. Pick your platform:
+**[v0.1.1](https://github.com/stoatworks-labs/resolume-omt/releases/tag/v0.1.1)** — prebuilt for macOS. Pick your platform:
 
 <details>
 <summary><b>macOS</b> — Universal (Apple Silicon + Intel)</summary>
 
 | Build | Download | Size |
 | --- | --- | --- |
-| Universal (Apple Silicon + Intel) · .dmg disk image | [`resolume-omt-0.1.0-macos-universal.dmg`](https://github.com/stoatworks-labs/resolume-omt/releases/download/v0.1.0/resolume-omt-0.1.0-macos-universal.dmg) | 17 MB |
+| Universal (Apple Silicon + Intel) · .dmg disk image | [`resolume-omt-0.1.1-macos-universal.dmg`](https://github.com/stoatworks-labs/resolume-omt/releases/download/v0.1.1/resolume-omt-0.1.1-macos-universal.dmg) | 17 MB |
 | Universal (Apple Silicon + Intel) · .zip archive | [`resolume-omt-macos-universal.zip`](https://github.com/stoatworks-labs/resolume-omt/releases/latest/download/resolume-omt-macos-universal.zip) | 16 MB |
 
 </details>
